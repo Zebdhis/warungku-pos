@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   AppData,
   CloudConfig,
@@ -15,8 +15,15 @@ function createSupabase(config: CloudConfig): SupabaseClient {
   if (!url || !key) {
     throw new Error('Supabase URL dan Anon Key wajib diisi.');
   }
+  // Opsi 1 (aman, 1 warung multi-HP): session login disimpan lokal agar
+  // setiap HP tetap login ke akun warung yang sama.
   return createClient(url, key, {
-    auth: { persistSession: false },
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storage: localStorage,
+    },
   });
 }
 
@@ -24,21 +31,127 @@ export function isCloudConfigured(config: CloudConfig): boolean {
   return Boolean(config.supabaseUrl.trim() && config.supabaseAnonKey.trim());
 }
 
+function normalizeAuthError(error: { message: string }): Error {
+  const msg = error.message || 'Terjadi kesalahan autentikasi.';
+  const lower = msg.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return new Error('Email atau password salah.');
+  }
+  if (lower.includes('email not confirmed')) {
+    return new Error('Email belum dikonfirmasi. Cek inbox email akun warung, lalu konfirmasi dulu.');
+  }
+  if (lower.includes('user already registered')) {
+    return new Error('Email ini sudah terdaftar. Silakan gunakan menu Masuk.');
+  }
+  if (lower.includes('password should be at least')) {
+    return new Error('Password terlalu pendek. Gunakan minimal 6 karakter.');
+  }
+  return new Error(msg);
+}
+
 export async function testSupabaseConnection(config: CloudConfig): Promise<string> {
   const client = createSupabase(config);
+  const { data: sessionData, error: sessionError } = await client.auth.getSession();
+  if (sessionError) throw normalizeAuthError(sessionError);
+
   const { error } = await client.from('warung_settings').select('id').limit(1);
   if (error) {
-    throw new Error(
-      error.message.includes('does not exist') || error.message.includes('schema cache')
-        ? 'Terhubung ke Supabase, tetapi tabel belum dibuat. Jalankan file supabase/schema.sql di SQL Editor Supabase terlebih dahulu.'
-        : error.message
-    );
+    const msg = error.message || '';
+    const lower = msg.toLowerCase();
+    if (lower.includes('does not exist') || lower.includes('schema cache')) {
+      throw new Error(
+        'Terhubung ke Supabase, tetapi tabel belum dibuat. Jalankan file supabase/schema.sql di SQL Editor Supabase terlebih dahulu.'
+      );
+    }
+    if (
+      lower.includes('row-level security') ||
+      lower.includes('permission denied') ||
+      lower.includes('jwt') ||
+      lower.includes('not authorized') ||
+      (lower.includes('permission') && !sessionData.session)
+    ) {
+      if (!sessionData.session) {
+        throw new Error(
+          'Koneksi ke Supabase berhasil, tetapi Anda belum login. Masuk (login) dulu agar data bisa disinkronkan dengan aman.'
+        );
+      }
+      throw new Error(
+        `Akses ditolak oleh aturan keamanan database: ${msg}. Pastikan schema.sql versi terbaru sudah dijalankan.`
+      );
+    }
+    throw new Error(msg);
   }
-  return 'Koneksi ke Supabase berhasil!';
+
+  if (!sessionData.session) {
+    return 'Koneksi ke Supabase berhasil (tabel siap). Silakan login akun warung untuk mulai sinkron aman multi-HP.';
+  }
+
+  const email = sessionData.session.user.email;
+  return email
+    ? `Koneksi berhasil & sudah login sebagai ${email}.`
+    : 'Koneksi ke Supabase berhasil dan akun warung sudah login.';
+}
+
+export async function getSupabaseSession(config: CloudConfig): Promise<{ email: string } | null> {
+  if (!isCloudConfigured(config)) return null;
+  const client = createSupabase(config);
+  const { data, error } = await client.auth.getSession();
+  if (error) throw normalizeAuthError(error);
+  const email = data.session?.user?.email;
+  return email ? { email } : null;
+}
+
+export async function signInSupabase(
+  config: CloudConfig,
+  email: string,
+  password: string
+): Promise<{ email: string }> {
+  const client = createSupabase(config);
+  const { data, error } = await client.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error) throw normalizeAuthError(error);
+  const signedEmail = data.user?.email || data.session?.user?.email || email.trim();
+  return { email: signedEmail };
+}
+
+export async function signUpSupabase(
+  config: CloudConfig,
+  email: string,
+  password: string
+): Promise<{ email: string; needsEmailConfirmation: boolean }> {
+  const client = createSupabase(config);
+  const { data, error } = await client.auth.signUp({
+    email: email.trim(),
+    password,
+  });
+  if (error) throw normalizeAuthError(error);
+  const signedEmail = data.user?.email || email.trim();
+  // Jika konfirmasi email aktif, session bisa null sampai user klik link konfirmasi.
+  const needsEmailConfirmation = !data.session;
+  return { email: signedEmail, needsEmailConfirmation };
+}
+
+export async function signOutSupabase(config: CloudConfig): Promise<void> {
+  if (!isCloudConfigured(config)) return;
+  const client = createSupabase(config);
+  const { error } = await client.auth.signOut();
+  if (error) throw normalizeAuthError(error);
+}
+
+async function requireAuthClient(config: CloudConfig): Promise<SupabaseClient> {
+  const client = createSupabase(config);
+  const { data, error } = await client.auth.getSession();
+  if (error) throw normalizeAuthError(error);
+  if (!data.session) {
+    throw new Error('Anda belum login akun warung. Masuk dulu di menu Setelan > Cloud agar data bisa disinkronkan.');
+  }
+  return client;
 }
 
 export async function pushAllToSupabase(config: CloudConfig, data: AppData): Promise<void> {
-  const client = createSupabase(config);
+  const client = await requireAuthClient(config);
 
   // 1. Settings (single row id = 'default')
   const { error: setErr } = await client.from('warung_settings').upsert({
@@ -124,7 +237,7 @@ export async function pushAllToSupabase(config: CloudConfig, data: AppData): Pro
 }
 
 export async function pullAllFromSupabase(config: CloudConfig, fallbackSettings: WarungSettings): Promise<AppData> {
-  const client = createSupabase(config);
+  const client = await requireAuthClient(config);
 
   const [setRes, prodRes, custRes, txRes, logRes] = await Promise.all([
     client.from('warung_settings').select('*').eq('id', 'default').maybeSingle(),

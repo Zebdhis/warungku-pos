@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -6,12 +6,16 @@ import {
   CloudUpload,
   Database,
   Download,
+  Lock,
+  LogIn,
+  LogOut,
   RefreshCw,
   RotateCcw,
   Smartphone,
   Store,
   Trash2,
   Upload,
+  UserPlus,
 } from 'lucide-react';
 import type { CloudConfig, WarungSettings } from '../types';
 import { isCloudConfigured } from '../services/supabaseSync';
@@ -20,6 +24,7 @@ import { formatDateTime } from '../utils/format';
 interface SettingsViewProps {
   settings: WarungSettings;
   cloudConfig: CloudConfig;
+  cloudEmail: string | null;
   isSyncing: boolean;
   canInstallPwa: boolean;
   onSaveSettings: (settings: WarungSettings) => void;
@@ -27,6 +32,9 @@ interface SettingsViewProps {
   onTestCloud: (config: CloudConfig) => Promise<void>;
   onPushCloud: () => Promise<void>;
   onPullCloud: () => Promise<void>;
+  onCloudSignIn: (config: CloudConfig, email: string, password: string) => Promise<void>;
+  onCloudSignUp: (config: CloudConfig, email: string, password: string) => Promise<void>;
+  onCloudSignOut: () => Promise<void>;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onResetDemo: () => void;
@@ -37,6 +45,7 @@ interface SettingsViewProps {
 export function SettingsView({
   settings,
   cloudConfig,
+  cloudEmail,
   isSyncing,
   canInstallPwa,
   onSaveSettings,
@@ -44,6 +53,9 @@ export function SettingsView({
   onTestCloud,
   onPushCloud,
   onPullCloud,
+  onCloudSignIn,
+  onCloudSignUp,
+  onCloudSignOut,
   onExportBackup,
   onImportBackup,
   onResetDemo,
@@ -52,6 +64,8 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [formSettings, setFormSettings] = useState<WarungSettings>(settings);
   const [formCloud, setFormCloud] = useState<CloudConfig>(cloudConfig);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -66,6 +80,7 @@ export function SettingsView({
   }, [cloudConfig.lastSyncedAt]);
 
   const cloudReady = isCloudConfigured(formCloud);
+  const isLoggedIn = Boolean(cloudEmail);
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,17 +201,21 @@ export function SettingsView({
           </div>
           <span
             className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-              cloudReady ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'
+              isLoggedIn
+                ? 'bg-emerald-100 text-emerald-700'
+                : cloudReady
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'bg-slate-100 text-slate-600'
             }`}
           >
-            {cloudReady ? 'Siap Online' : 'Mode Offline'}
+            {isLoggedIn ? 'Aman & Login' : cloudReady ? 'Perlu Login' : 'Mode Offline'}
           </span>
         </div>
         <p className="mb-3 text-xs leading-relaxed text-slate-500">
-          Tanpa diisi pun aplikasi tetap jalan 100% di HP ini. Jika ingin data otomatis sama di banyak HP,
+          Tanpa diisi pun aplikasi tetap jalan 100% di HP ini. Untuk multi-HP yang <strong>aman</strong>,
           buat project gratis di <strong>supabase.com</strong>, jalankan file{' '}
           <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">supabase/schema.sql</code>,
-          lalu tempel URL &amp; Anon Key di bawah.
+          lalu tempel URL &amp; Anon Key, kemudian <strong>login akun warung</strong> di bawah.
         </p>
 
         <div className="space-y-3">
@@ -256,7 +275,7 @@ export function SettingsView({
             </button>
             <button
               type="button"
-              disabled={!isCloudConfigured(cloudConfig) || isSyncing}
+              disabled={!isCloudConfigured(cloudConfig) || !isLoggedIn || isSyncing}
               onClick={onPushCloud}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
             >
@@ -265,7 +284,7 @@ export function SettingsView({
             </button>
             <button
               type="button"
-              disabled={!isCloudConfigured(cloudConfig) || isSyncing}
+              disabled={!isCloudConfigured(cloudConfig) || !isLoggedIn || isSyncing}
               onClick={onPullCloud}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
             >
@@ -274,8 +293,88 @@ export function SettingsView({
             </button>
           </div>
         </div>
-      </form>
 
+        {/* Login Akun Warung (Opsi Aman) */}
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-slate-700" />
+              <div className="text-xs font-extrabold text-slate-900">Login Akun Warung (Wajib untuk sinkron aman)</div>
+            </div>
+            {isLoggedIn && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                Sudah Login
+              </span>
+            )}
+          </div>
+
+          {isLoggedIn ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-700">
+                Login sebagai <span className="font-bold text-slate-900">{cloudEmail}</span>
+              </div>
+              <button
+                type="button"
+                disabled={!cloudReady || isSyncing}
+                onClick={onCloudSignOut}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Logout
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-[11px] leading-relaxed text-slate-600">
+                Gunakan <strong>1 akun yang sama</strong> di semua HP warung ini. Buat akun sekali (di HP pertama),
+                lalu HP lain cukup login dengan email & password yang sama.
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="Email akun warung"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs outline-none focus:border-sky-500"
+                  autoComplete="email"
+                />
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="Password (min. 6 karakter)"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs outline-none focus:border-sky-500"
+                  autoComplete="current-password"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!cloudReady || isSyncing || !authEmail.trim() || !authPassword}
+                  onClick={() => onCloudSignIn(formCloud, authEmail, authPassword)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Masuk (Login)
+                </button>
+                <button
+                  type="button"
+                  disabled={!cloudReady || isSyncing || !authEmail.trim() || !authPassword}
+                  onClick={() => onCloudSignUp(formCloud, authEmail, authPassword)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Buat Akun Warung (Sekali)
+                </button>
+              </div>
+              <p className="text-[10px] leading-relaxed text-slate-500">
+                Tips keamanan: setelah akun warung dibuat, matikan pendaftaran user baru di Supabase (Authentication → Settings)
+                agar tidak ada orang lain yang bisa daftar.
+              </p>
+            </div>
+          )}
+        </div>
+      </form>
       {/* Backup & Restore */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-5">
         <div className="mb-2 flex items-center gap-2">
@@ -355,8 +454,9 @@ export function SettingsView({
             <strong>Build Android APK</strong> di tab GitHub Actions (otomatis &amp; tanpa Android Studio).
           </li>
           <li>
-            <strong>3. Database Online Gratis:</strong> Daftar <strong>Supabase Free Tier</strong> dan
-            jalankan <code className="rounded bg-white/70 px-1">supabase/schema.sql</code>.
+            <strong>3. Database Online Gratis (Aman):</strong> Daftar <strong>Supabase Free Tier</strong>,
+            jalankan <code className="rounded bg-white/70 px-1">supabase/schema.sql</code>, lalu buat/login
+            1 akun warung yang sama di setiap HP.
           </li>
         </ul>
       </div>

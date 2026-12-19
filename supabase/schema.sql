@@ -1,9 +1,18 @@
--- ============================================================
+﻿-- ============================================================
 -- Skema Database WarungKu (Supabase Free Tier / PostgreSQL)
--- Cara pakai:
+-- Opsi 1 (AMAN UNTUK 1 WARUNG, MULTI-HP): pakai Supabase Auth (login).
+-- Semua HP yang login dengan akun warung yang sama akan berbagi data yang sama.
+--
+-- Cara pakai (project baru):
 -- 1. Buka https://supabase.com -> buat project gratis
 -- 2. Masuk ke menu "SQL Editor" -> "New query"
 -- 3. Paste seluruh isi file ini lalu klik "Run"
+-- 4. Buka Authentication -> Providers -> pastikan Email aktif
+-- 5. (Disarankan) Authentication -> Settings -> matikan "Allow new users to sign up"
+--    SETELAH akun warung pertama berhasil dibuat, agar orang lain tidak bisa daftar.
+--
+-- Jika sebelumnya sudah pernah menjalankan schema versi lama (policy terbuka/anon),
+-- jalankan saja file ini lagi: policy lama akan diganti ke mode aman (wajib login).
 -- ============================================================
 
 create table if not exists public.warung_settings (
@@ -66,26 +75,74 @@ create table if not exists public.kasbon_logs (
   transaction_id text
 );
 
--- Aktifkan RLS & izinkan akses via anon key untuk pemakaian pribadi warung.
--- CATATAN KEAMANAN: Jika nanti aplikasi ingin dipakai umum / banyak pemilik warung berbeda,
--- tambahkan kolom user_id dan aktifkan Supabase Auth (login).
+-- Aktifkan RLS
 alter table public.warung_settings enable row level security;
 alter table public.products enable row level security;
 alter table public.kasbon_customers enable row level security;
 alter table public.transactions enable row level security;
 alter table public.kasbon_logs enable row level security;
 
+-- Hapus policy lama (versi terbuka) jika ada
 drop policy if exists "allow_all_warung_settings" on public.warung_settings;
-create policy "allow_all_warung_settings" on public.warung_settings for all using (true) with check (true);
-
 drop policy if exists "allow_all_products" on public.products;
-create policy "allow_all_products" on public.products for all using (true) with check (true);
-
 drop policy if exists "allow_all_kasbon_customers" on public.kasbon_customers;
-create policy "allow_all_kasbon_customers" on public.kasbon_customers for all using (true) with check (true);
-
 drop policy if exists "allow_all_transactions" on public.transactions;
-create policy "allow_all_transactions" on public.transactions for all using (true) with check (true);
-
 drop policy if exists "allow_all_kasbon_logs" on public.kasbon_logs;
-create policy "allow_all_kasbon_logs" on public.kasbon_logs for all using (true) with check (true);
+
+-- Hapus policy versi aman sebelumnya (agar script ini idempotent)
+drop policy if exists "warung_settings_auth_only" on public.warung_settings;
+drop policy if exists "products_auth_only" on public.products;
+drop policy if exists "kasbon_customers_auth_only" on public.kasbon_customers;
+drop policy if exists "transactions_auth_only" on public.transactions;
+drop policy if exists "kasbon_logs_auth_only" on public.kasbon_logs;
+
+-- Policy aman: hanya user yang SUDAH LOGIN (authenticated) yang bisa akses.
+-- Cocok untuk 1 warung yang memakai 1 akun Supabase Auth bersama di beberapa HP.
+create policy "warung_settings_auth_only"
+  on public.warung_settings for all
+  to authenticated
+  using (true)
+  with check (true);
+
+create policy "products_auth_only"
+  on public.products for all
+  to authenticated
+  using (true)
+  with check (true);
+
+create policy "kasbon_customers_auth_only"
+  on public.kasbon_customers for all
+  to authenticated
+  using (true)
+  with check (true);
+
+create policy "transactions_auth_only"
+  on public.transactions for all
+  to authenticated
+  using (true)
+  with check (true);
+
+create policy "kasbon_logs_auth_only"
+  on public.kasbon_logs for all
+  to authenticated
+  using (true)
+  with check (true);
+
+-- Hak akses API: hanya role authenticated (bukan anon/public terbuka).
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on table
+  public.warung_settings,
+  public.products,
+  public.kasbon_customers,
+  public.transactions,
+  public.kasbon_logs
+to authenticated;
+
+-- Cabut akses anon agar data tidak bisa dibaca/tulis tanpa login.
+revoke all on table
+  public.warung_settings,
+  public.products,
+  public.kasbon_customers,
+  public.transactions,
+  public.kasbon_logs
+from anon;

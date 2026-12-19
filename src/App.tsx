@@ -29,9 +29,13 @@ import {
   validateBackupJson,
 } from './services/storage';
 import {
+  getSupabaseSession,
   isCloudConfigured,
   pullAllFromSupabase,
   pushAllToSupabase,
+  signInSupabase,
+  signOutSupabase,
+  signUpSupabase,
   testSupabaseConnection,
 } from './services/supabaseSync';
 import { downloadFile, generateId, generateInvoiceNo, isSameDay } from './utils/format';
@@ -58,6 +62,7 @@ const NAV_ITEMS: { id: TabId; label: string; Icon: typeof ShoppingBag }[] = [
 export default function App() {
   const [data, setData] = useState<AppData>(() => loadAppData());
   const [cloudConfig, setCloudConfig] = useState<CloudConfig>(() => loadCloudConfig());
+  const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('kasir');
   const [receiptTx, setReceiptTx] = useState<Transaction | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -74,6 +79,26 @@ export default function App() {
     }, 3000);
   };
 
+  // Cek sesi login Supabase saat config cloud berubah (opsi aman: wajib login).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!isCloudConfigured(cloudConfig)) {
+        if (!cancelled) setCloudEmail(null);
+        return;
+      }
+      try {
+        const session = await getSupabaseSession(cloudConfig);
+        if (!cancelled) setCloudEmail(session?.email ?? null);
+      } catch {
+        if (!cancelled) setCloudEmail(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudConfig.supabaseUrl, cloudConfig.supabaseAnonKey]);
+
   // Simpan ke localStorage setiap kali data berubah + auto-sync debounce ke Supabase
   useEffect(() => {
     saveAppData(data);
@@ -81,7 +106,7 @@ export default function App() {
       isFirstRender.current = false;
       return;
     }
-    if (cloudConfig.autoSync && isCloudConfigured(cloudConfig)) {
+    if (cloudConfig.autoSync && isCloudConfigured(cloudConfig) && cloudEmail) {
       if (autoSyncTimer.current) window.clearTimeout(autoSyncTimer.current);
       autoSyncTimer.current = window.setTimeout(async () => {
         try {
@@ -97,7 +122,7 @@ export default function App() {
         }
       }, 2000);
     }
-  }, [data, cloudConfig.autoSync, cloudConfig.supabaseUrl, cloudConfig.supabaseAnonKey]);
+  }, [data, cloudConfig.autoSync, cloudConfig.supabaseUrl, cloudConfig.supabaseAnonKey, cloudEmail]);
 
   // Dengarkan event install PWA
   useEffect(() => {
@@ -379,10 +404,60 @@ export default function App() {
     notify('Pengaturan cloud disimpan!', 'success');
   };
 
+  const handleCloudSignIn = async (config: CloudConfig, email: string, password: string) => {
+    try {
+      setIsSyncing(true);
+      const session = await signInSupabase(config, email, password);
+      setCloudEmail(session.email);
+      setCloudConfig(config);
+      saveCloudConfig(config);
+      notify(`Berhasil login sebagai ${session.email}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal login ke Supabase.', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleCloudSignUp = async (config: CloudConfig, email: string, password: string) => {
+    try {
+      setIsSyncing(true);
+      const result = await signUpSupabase(config, email, password);
+      setCloudConfig(config);
+      saveCloudConfig(config);
+      if (result.needsEmailConfirmation) {
+        notify('Akun dibuat. Cek email untuk konfirmasi, lalu login.', 'info');
+      } else {
+        const session = await getSupabaseSession(config);
+        setCloudEmail(session?.email ?? result.email);
+        notify(`Akun warung berhasil dibuat (${result.email}).`, 'success');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal membuat akun Supabase.', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    try {
+      setIsSyncing(true);
+      await signOutSupabase(cloudConfig);
+      setCloudEmail(null);
+      notify('Berhasil logout akun cloud.', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal logout.', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const handleTestCloud = async (config: CloudConfig) => {
     try {
       setIsSyncing(true);
       const msg = await testSupabaseConnection(config);
+      const session = await getSupabaseSession(config);
+      setCloudEmail(session?.email ?? null);
       notify(msg, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal terhubung ke Supabase.', 'error');
@@ -456,7 +531,7 @@ export default function App() {
     return data.customers.find((c) => c.id === receiptTx.customerId)?.phone;
   }, [receiptTx, data.customers]);
 
-  const cloudActive = isCloudConfigured(cloudConfig);
+  const cloudActive = isCloudConfigured(cloudConfig) && Boolean(cloudEmail);
 
   return (
     <div className="min-h-screen bg-[#f4f7f5] text-slate-900">
@@ -476,8 +551,13 @@ export default function App() {
                   <>
                     <Cloud className={`h-3 w-3 ${isSyncing ? 'animate-pulse text-sky-500' : 'text-emerald-600'}`} />
                     <span className={isSyncing ? 'text-sky-600' : 'text-emerald-700'}>
-                      {isSyncing ? 'Sinkronisasi...' : 'Cloud Online'}
+                      {isSyncing ? 'Sinkronisasi...' : 'Cloud Aman Aktif'}
                     </span>
+                  </>
+                ) : isCloudConfigured(cloudConfig) ? (
+                  <>
+                    <CloudOff className="h-3 w-3 text-amber-500" />
+                    <span className="text-amber-700">Cloud Perlu Login</span>
                   </>
                 ) : (
                   <>
@@ -565,6 +645,7 @@ export default function App() {
           <SettingsView
             settings={data.settings}
             cloudConfig={cloudConfig}
+            cloudEmail={cloudEmail}
             isSyncing={isSyncing}
             canInstallPwa={Boolean(deferredPrompt)}
             onSaveSettings={handleSaveSettings}
@@ -572,6 +653,9 @@ export default function App() {
             onTestCloud={handleTestCloud}
             onPushCloud={handlePushCloud}
             onPullCloud={handlePullCloud}
+            onCloudSignIn={handleCloudSignIn}
+            onCloudSignUp={handleCloudSignUp}
+            onCloudSignOut={handleCloudSignOut}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
             onResetDemo={() => {
@@ -650,3 +734,12 @@ export default function App() {
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
